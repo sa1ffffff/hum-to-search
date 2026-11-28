@@ -13,7 +13,7 @@ const lines = songs.map((song) => {
   const notes = parseNotes(song.notes);
   const midi = notes.map((n) => n.midi.toFixed(1) + 'f').join(', ');
   const beats = notes.map((n) => n.beats.toFixed(2) + 'f').join(', ');
-  return `  {${escape(song.title)}, ${escape(song.composer)}, {${midi}}, {${beats}}},`;
+  return `  {${escape(song.title)}, ${escape(song.composer)}, ${escape(song.notes)}, {${midi}}, {${beats}}},`;
 });
 
 const out = resolve(root, 'engine/tests/library.inc');

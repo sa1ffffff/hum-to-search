@@ -13,7 +13,7 @@ beforeAll(async () => {
   const wasmBinary = readFileSync(fileURLToPath(new URL('./generated/hts.wasm', import.meta.url)));
   const module = await createEngineModule({ wasmBinary });
   engine = new module.Engine();
-  for (const song of SONGS) engine.addSong(song.title, song.composer, song.notes.map((n) => n.midi));
+  for (const song of SONGS) engine.addSongFromText(song.title, song.composer, song.notesText);
 });
 
 afterAll(() => engine.delete());
@@ -31,6 +31,11 @@ describe('wasm engine', () => {
     expect(stats.songs).toBe(SONGS.length);
     expect(stats.trieNodes).toBeGreaterThan(1000);
     expect(engine.songContour(0)).toMatch(/^[UDS]+$/);
+  });
+
+  it('rejects invalid note text', () => {
+    expect(engine.addSongFromText('Bad', 'Nobody', 'C4/1 oops')).toBe(-1);
+    expect(engine.stats().songs).toBe(SONGS.length);
   });
 
   it('finds songs hummed in another key', () => {

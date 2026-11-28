@@ -9,6 +9,8 @@ export interface Song {
   composer: string;
   year: number;
   tempo: number;
+  /** As written in data/songs.json; the C++ engine parses this itself. */
+  notesText: string;
   notes: LibraryNote[];
 }
 
@@ -28,5 +30,6 @@ export const SONGS: readonly Song[] = (raw.songs as RawSong[]).map((song, index)
   composer: song.composer,
   year: song.year,
   tempo: song.tempo,
+  notesText: song.notes,
   notes: parseNotes(song.notes),
 }));

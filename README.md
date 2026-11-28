@@ -8,7 +8,7 @@ A Data Structures & Algorithms course project by Saifullah Waseem and Ammar Alam
 - **Interface:** React 18 + TypeScript + Vite. Uses the Web Audio API with an AudioWorklet for capture.
 - **Library:** 47 public-domain melodies (`data/songs.json`), opening phrases transcribed by hand.
 
-The design and complexity analysis is in [docs/REPORT.md](docs/REPORT.md).
+The design and complexity analysis is in [docs/REPORT.md](docs/REPORT.md). The C++ engine is explained function by function in [docs/ENGINE_GUIDE.md](docs/ENGINE_GUIDE.md).
 
 ## Run it
 
@@ -64,9 +64,9 @@ git clone https://github.com/emscripten-core/emsdk.git ~/emsdk && cd ~/emsdk && 
 
 ```
 engine/
-  include/hts/   pitch.hpp, notes.hpp, contour.hpp, trie.hpp, rbtree.hpp, engine.hpp
-  src/           implementations
-  bindings/      wasm.cpp (Embind)
+  types.h        structs shared by both halves
+  pitch, encoding, trie, library    input and trie (Saif)
+  rbtree, matcher, bindings         ranking and JavaScript bridge (Ammar)
   tests/         test_main.cpp (native), library.inc (generated from data/songs.json)
 data/songs.json  the song library
 scripts/         engine build, native test runner, library generator
@@ -77,6 +77,7 @@ src/
   components/    roll, trie view, leaderboard, red-black tree, confidence, library
   styles/        design tokens and styles
 docs/REPORT.md   design and complexity report
+docs/ENGINE_GUIDE.md   the C++ engine, function by function
 ```
 
 ## Adding songs

@@ -1,321 +1,428 @@
-// Native test suite for the engine. Build and run with `npm run test:engine`.
-#include <algorithm>
+// Tests for the engine. Run them with:  npm run test:engine
+//
+// Each test is a plain function. CHECK(...) prints the line that failed and
+// carries on. To add a test: write a function, then call it from main().
+
 #include <cmath>
 #include <cstdio>
-#include <functional>
 #include <random>
 #include <set>
 #include <string>
 #include <vector>
 
-#include "hts/contour.hpp"
-#include "hts/engine.hpp"
-#include "hts/notes.hpp"
-#include "hts/pitch.hpp"
-#include "hts/rbtree.hpp"
-#include "hts/trie.hpp"
+#include "encoding.h"
+#include "library.h"
+#include "matcher.h"
+#include "pitch.h"
+#include "rbtree.h"
+#include "trie.h"
 
-namespace {
+using namespace std;
 
-struct LibrarySong {
-  const char* title;
-  const char* composer;
-  std::vector<float> midi;
-  std::vector<float> beats;
+struct TestSong {
+    string title;
+    string composer;
+    string notesText;
+    vector<float> midi;
+    vector<float> beats;
 };
 
-const std::vector<LibrarySong> kLibrary = {
+// Made from data/songs.json by scripts/gen-test-library.mjs
+const vector<TestSong> SONGS = {
 #include "library.inc"
 };
 
-constexpr double kPi = 3.14159265358979323846;
+const double PI = 3.14159265358979323846;
 
-int g_failures = 0;
-int g_checks = 0;
+int checks = 0;
+int failures = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    ++g_checks;                                                              \
-    if (!(cond)) {                                                           \
-      ++g_failures;                                                          \
-      std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
-    }                                                                        \
-  } while (0)
+#define CHECK(condition)                                                  \
+    do {                                                                  \
+        checks++;                                                         \
+        if (!(condition)) {                                               \
+            failures++;                                                   \
+            printf("  FAILED line %d: %s\n", __LINE__, #condition);       \
+        }                                                                 \
+    } while (0)
 
-void run(const char* name, const std::function<void()>& test) {
-  const int before = g_failures;
-  test();
-  std::printf("%s %s\n", g_failures == before ? "ok  " : "FAIL", name);
+// ------------------------------------------------------------------ helpers
+
+void loadAllSongs(Matcher& matcher) {
+    for (int i = 0; i < (int)SONGS.size(); i++) {
+        matcher.addSong(SONGS[i].title, SONGS[i].composer, SONGS[i].midi);
+    }
 }
 
-hts::HumSearchEngine makeEngine(hts::EngineConfig config = {}) {
-  hts::HumSearchEngine engine(config);
-  for (const auto& song : kLibrary) engine.addSong(song.title, song.composer, song.midi);
-  return engine;
+RankKey makeKey(float score, int song) {
+    RankKey key;
+    key.score = score;
+    key.song = song;
+    return key;
 }
 
-// A hum-like tone: fundamental plus decaying harmonics, with vibrato.
-void synthesizeNote(std::vector<float>& out, float midi, double seconds, float sampleRate,
-                    double& phase, float amplitude = 0.3f) {
-  const auto count = static_cast<std::size_t>(seconds * sampleRate);
-  const float hz = hts::midiToHz(midi);
-  for (std::size_t i = 0; i < count; ++i) {
-    const double t = static_cast<double>(i) / sampleRate;
-    const double vibrato = 1.0 + 0.004 * std::sin(2.0 * kPi * 5.5 * t);
-    phase += 2.0 * kPi * hz * vibrato / sampleRate;
-    // Short attack and release so repeated notes re-articulate.
-    const double edge = std::min({1.0, t / 0.02, (seconds - t) / 0.03});
-    const double sample = std::sin(phase) + 0.5 * std::sin(2 * phase) + 0.25 * std::sin(3 * phase);
-    out.push_back(static_cast<float>(amplitude * std::max(0.0, edge) * sample / 1.75));
-  }
+// Adds a hummed note: a tone with overtones, a little vibrato, and a soft
+// start and end.
+void addTone(vector<float>& audio, float midi, double seconds, float sampleRate, double& phase) {
+    int count = (int)(seconds * sampleRate);
+    for (int i = 0; i < count; i++) {
+        double t = i / (double)sampleRate;
+        double vibrato = 1.0 + 0.004 * sin(2 * PI * 5.5 * t);
+        phase += 2 * PI * midiToHz(midi) * vibrato / sampleRate;
+        double edge = min(1.0, min(t / 0.02, (seconds - t) / 0.03));
+        double wave = sin(phase) + 0.5 * sin(2 * phase) + 0.25 * sin(3 * phase);
+        audio.push_back((float)(0.3 * max(0.0, edge) * wave / 1.75));
+    }
 }
 
-void synthesizeGap(std::vector<float>& out, double seconds, float sampleRate) {
-  out.insert(out.end(), static_cast<std::size_t>(seconds * sampleRate), 0.0f);
+void addSilence(vector<float>& audio, double seconds, float sampleRate) {
+    int count = (int)(seconds * sampleRate);
+    for (int i = 0; i < count; i++) audio.push_back(0);
 }
 
-}  // namespace
+vector<float> cut(const vector<float>& list, int start, int count) {
+    return vector<float>(list.begin() + start, list.begin() + start + count);
+}
 
-int main() {
-  std::printf("library: %zu songs\n\n", kLibrary.size());
+// ------------------------------------------------------ Saif: pitch, encoding
 
-  run("rbtree: random inserts and erases keep every invariant", [] {
-    hts::RedBlackTree<int> tree;
-    std::set<int> reference;
-    std::mt19937 rng(7);
-    std::uniform_int_distribution<int> key(0, 999);
-    for (int i = 0; i < 6000; ++i) {
-      const int k = key(rng);
-      if (rng() % 3 == 0) {
-        CHECK(tree.erase(k) == (reference.erase(k) == 1));
-      } else {
-        CHECK(tree.insert(k) == reference.insert(k).second);
-      }
-      if (i % 50 == 0) CHECK(tree.validate() > 0 || tree.empty());
+void testPitch() {
+    PitchDetector detector;
+    float sampleRate = 44100;
+    vector<float> notes = {45, 57, 64, 72, 81};
+    for (int i = 0; i < (int)notes.size(); i++) {
+        vector<float> audio;
+        double phase = 0;
+        addTone(audio, notes[i], 0.1, sampleRate, phase);
+        PitchResult result = detector.detect(cut(audio, 1000, 2048), sampleRate);
+        CHECK(result.voiced);
+        CHECK(fabs(hzToMidi(result.hz) - notes[i]) < 0.15f);
     }
-    CHECK(tree.validate() > 0);
-    CHECK(tree.size() == reference.size());
-    std::vector<int> inOrder;
-    tree.forEach([&](int k) { inOrder.push_back(k); return true; });
-    CHECK(std::equal(inOrder.begin(), inOrder.end(), reference.begin(), reference.end()));
-    const double bound = 2.0 * std::log2(static_cast<double>(tree.size()) + 1.0);
-    CHECK(tree.height() <= bound);
-  });
+    vector<float> silence(2048, 0);
+    CHECK(!detector.detect(silence, sampleRate).voiced);
+    CHECK(!detector.detect(vector<float>(), sampleRate).voiced);
+}
 
-  run("rbtree: ascending inserts stay logarithmic", [] {
-    hts::RedBlackTree<int> tree;
-    for (int i = 0; i < 4096; ++i) tree.insert(i);
-    CHECK(tree.validate() > 0);
-    CHECK(tree.height() <= 2 * 13);
-    CHECK(tree.counters().rotations > 0);
-    for (int i = 0; i < 4096; i += 2) CHECK(tree.erase(i));
-    CHECK(tree.validate() > 0);
-    CHECK(tree.size() == 2048);
-    CHECK(!tree.contains(0) && tree.contains(1));
-  });
+void testNoteTracker() {
+    float sampleRate = 22050;
+    vector<float> audio;
+    double phase = 0;
+    addTone(audio, 60, 0.35, sampleRate, phase);
+    addTone(audio, 64, 0.35, sampleRate, phase);
+    addSilence(audio, 0.06, sampleRate);
+    addTone(audio, 64, 0.35, sampleRate, phase);    // the same note again
+    addTone(audio, 59, 0.35, sampleRate, phase);
+    addSilence(audio, 0.2, sampleRate);
 
-  run("rbtree: snapshot mirrors the tree", [] {
-    hts::RedBlackTree<int> tree;
-    for (int k : {5, 3, 8, 1, 4, 7, 9, 2, 6}) tree.insert(k);
-    const auto nodes = tree.snapshot();
-    CHECK(nodes.size() == 9);
-    CHECK(!nodes[0].red);  // root is black
-    for (const auto& n : nodes) {
-      if (n.red) {
-        if (n.left >= 0) CHECK(!nodes[static_cast<std::size_t>(n.left)].red);
-        if (n.right >= 0) CHECK(!nodes[static_cast<std::size_t>(n.right)].red);
-      }
+    PitchDetector detector;
+    NoteTracker tracker;
+    vector<Note> notes;
+    Note note;
+    for (int start = 0; start + 1024 <= (int)audio.size(); start += 256) {
+        PitchResult result = detector.detect(cut(audio, start, 1024), sampleRate);
+        Frame frame;
+        frame.voiced = result.voiced;
+        if (result.voiced) frame.midi = hzToMidi(result.hz);
+        frame.loudness = result.loudness;
+        frame.timeMs = 1000.0 * start / sampleRate;
+        if (tracker.addFrame(frame, note)) notes.push_back(note);
     }
-  });
+    if (tracker.finish(note)) notes.push_back(note);
 
-  run("contour: directions are key invariant", [] {
-    const auto a = hts::encodeContour({60, 62, 62, 59, 67});
-    const auto b = hts::encodeContour({65.3f, 67.1f, 67.4f, 63.9f, 72.2f});
-    CHECK(hts::toString(a.steps) == "USDU");
-    CHECK(hts::toString(b.steps) == "USDU");
-    CHECK(std::fabs(a.semitones[3] - 8.0f) < 1e-4f);
-  });
-
-  run("trie: exact phrases match at their offset with zero cost", [] {
-    hts::MelodyTrie trie(24);
-    const auto ode = hts::encodeContour(kLibrary[0].midi, 0.5f).steps;
-    trie.insertSong(0, ode);
-    CHECK(trie.nodeCount() > 1);
-    std::vector<hts::Step> query(ode.begin() + 4, ode.begin() + 12);
-    std::vector<hts::MelodyTrie::Match> matches;
-    trie.search(query, 0, matches);
-    const bool found = std::any_of(matches.begin(), matches.end(), [](const auto& m) {
-      return m.song == 0 && m.offset == 4 && m.distance == 0;
-    });
-    CHECK(found);
-  });
-
-  run("trie: pruning keeps the search far below the trie size", [] {
-    hts::MelodyTrie trie(24);
-    for (std::size_t i = 0; i < kLibrary.size(); ++i) {
-      trie.insertSong(static_cast<std::uint32_t>(i), hts::encodeContour(kLibrary[i].midi, 0.5f).steps);
-    }
-    const auto steps = hts::encodeContour(kLibrary[5].midi, 0.5f).steps;
-    std::vector<hts::Step> query(steps.begin(), steps.begin() + 12);
-    std::vector<hts::MelodyTrie::Match> matches;
-    hts::MelodyTrie::SearchStats stats;
-    std::vector<hts::MelodyTrie::Visit> trace;
-    trie.search(query, 4, matches, &stats, &trace, 100000);
-    std::printf("     trie %zu nodes, visited %zu, pruned %zu, matched %zu\n", trie.nodeCount(),
-                stats.visited, stats.pruned, stats.matched);
-    CHECK(stats.visited < trie.nodeCount() / 2);
-    CHECK(trace.size() == stats.visited);
-    CHECK(!matches.empty() && matches.front().distance == 0);
-  });
-
-  run("trie: one wrong step costs one substitution", [] {
-    hts::MelodyTrie trie(24);
-    trie.insertSong(0, {hts::Step::Up, hts::Step::Up, hts::Step::Down, hts::Step::Same});
-    std::vector<hts::MelodyTrie::Match> matches;
-    trie.search({hts::Step::Up, hts::Step::Same, hts::Step::Down, hts::Step::Same}, 1, matches);
-    CHECK(!matches.empty() && matches.front().distance == 1);   // Up -> Same is a half error
-    trie.search({hts::Step::Up, hts::Step::Down, hts::Step::Down, hts::Step::Same}, 1, matches);
-    CHECK(matches.empty());                                      // Up -> Down costs 2
-  });
-
-  run("pitch: YIN finds the fundamental of harmonic tones", [] {
-    hts::PitchDetector detector;
-    const float sr = 44100.0f;
-    for (float midi : {45.0f, 57.0f, 64.0f, 72.0f, 81.0f}) {
-      std::vector<float> frame;
-      double phase = 0.0;
-      synthesizeNote(frame, midi, 0.1, sr, phase);
-      const auto est = detector.detect(frame.data() + 1000, 2048, sr);
-      CHECK(est.voiced);
-      CHECK(std::fabs(hts::hzToMidi(est.hz) - midi) < 0.15f);
-    }
-    std::vector<float> silence(2048, 0.0f);
-    CHECK(!detector.detect(silence.data(), silence.size(), sr).voiced);
-  });
-
-  run("segmenter: tones and a repeated note become separate notes", [] {
-    const float sr = 22050.0f;
-    std::vector<float> audio;
-    double phase = 0.0;
-    synthesizeNote(audio, 60, 0.35, sr, phase);
-    synthesizeNote(audio, 64, 0.35, sr, phase);
-    synthesizeGap(audio, 0.06, sr);
-    synthesizeNote(audio, 64, 0.35, sr, phase);
-    synthesizeNote(audio, 59, 0.35, sr, phase);
-    synthesizeGap(audio, 0.2, sr);
-
-    hts::PitchDetector detector;
-    hts::NoteSegmenter segmenter;
-    std::vector<hts::Note> notes;
-    const std::size_t frame = 1024, hop = 256;
-    for (std::size_t start = 0; start + frame <= audio.size(); start += hop) {
-      const auto est = detector.detect(audio.data() + start, frame, sr);
-      hts::FrameObservation obs{est.voiced, est.voiced ? hts::hzToMidi(est.hz) : 0.0f, est.rms,
-                                1000.0 * static_cast<double>(start) / sr};
-      hts::Note note;
-      if (segmenter.push(obs, note)) notes.push_back(note);
-    }
-    hts::Note last;
-    if (segmenter.flush(last)) notes.push_back(last);
     CHECK(notes.size() == 4);
     if (notes.size() == 4) {
-      const float expected[] = {60, 64, 64, 59};
-      for (int i = 0; i < 4; ++i) CHECK(std::fabs(notes[i].midi - expected[i]) < 0.3f);
+        vector<float> expected = {60, 64, 64, 59};
+        for (int i = 0; i < 4; i++) CHECK(fabs(notes[i].midi - expected[i]) < 0.3f);
     }
-  });
+}
 
-  run("engine: transposed, detuned phrases find their song", [] {
-    std::mt19937 rng(11);
-    std::normal_distribution<float> detune(0.0f, 0.18f);
-    int hits = 0, total = 0;
-    for (std::size_t s = 0; s < kLibrary.size(); ++s) {
-      auto engine = makeEngine();
-      const auto& midi = kLibrary[s].midi;
-      const std::size_t len = std::min<std::size_t>(11, midi.size());
-      const std::size_t offset = (midi.size() - len) / 3;
-      const float shift = static_cast<float>(static_cast<int>(rng() % 11) - 5);
-      double t = 0.0;
-      for (std::size_t i = offset; i < offset + len; ++i) {
-        engine.pushNote(midi[i] + shift + detune(rng), t, 300.0);
-        t += 320.0;
-      }
-      const auto& top = engine.outcome().top;
-      ++total;
-      if (!top.empty() && top.front().song == s) ++hits;
-      else std::printf("     miss: %s\n", kLibrary[s].title);
-      CHECK(engine.ranking().validate() > 0);
+void testEncoding() {
+    vector<float> tune = {60, 62, 62, 59, 67};
+    vector<float> sameTuneOffKey = {65.3f, 67.1f, 67.4f, 63.9f, 72.2f};
+    EncodedMelody a = encodeMelody(tune, 0.6f);
+    EncodedMelody b = encodeMelody(sameTuneOffKey, 0.6f);
+    CHECK(stepsToText(a.steps) == "USDU");
+    CHECK(stepsToText(b.steps) == "USDU");
+    CHECK(fabs(a.semitones[3] - 8) < 0.0001f);
+    CHECK(encodeMelody(vector<float>(), 0.6f).steps.empty());
+    CHECK(encodeMelody(vector<float>(1, 60.0f), 0.6f).steps.empty());
+}
+
+// ----------------------------------------------------- Saif: library and trie
+
+void testLibraryParser() {
+    CHECK(parseNote("C4/1") == 60);
+    CHECK(parseNote("D#5/0.5") == 75);
+    CHECK(parseNote("Bb3/2") == 58);
+    CHECK(parseNote("H4/1") == -1);
+    CHECK(parseNote("C4") == -1);
+    CHECK(parseNote("C4/") == -1);
+    CHECK(parseNote("C4/1.") == -1);
+    CHECK(parseNote("") == -1);
+
+    // Every song in the project must parse to the same pitches JavaScript got.
+    for (int i = 0; i < (int)SONGS.size(); i++) {
+        vector<float> midi;
+        CHECK(parseNotes(SONGS[i].notesText, midi));
+        CHECK(midi == SONGS[i].midi);
     }
-    std::printf("     top-1 %d / %d\n", hits, total);
-    CHECK(hits >= total * 9 / 10);
-  });
 
-  run("engine: a dropped note and a wrong note are tolerated", [] {
-    int hits = 0, total = 0;
-    for (std::size_t s = 0; s < kLibrary.size(); ++s) {
-      auto engine = makeEngine();
-      std::vector<float> phrase(kLibrary[s].midi.begin(),
-                                kLibrary[s].midi.begin() + std::min<std::size_t>(14, kLibrary[s].midi.size()));
-      phrase.erase(phrase.begin() + 5);   // missed note
-      phrase[8] += 1.0f;                  // sharp note
-      double t = 0.0;
-      for (float m : phrase) {
-        engine.pushNote(m - 3.0f, t, 250.0);
-        t += 260.0;
-      }
-      ++total;
-      const auto& top = engine.outcome().top;
-      // Within the top three is what the leaderboard shows prominently.
-      for (std::size_t i = 0; i < top.size() && i < 3; ++i) {
-        if (top[i].song == s) { ++hits; break; }
-      }
+    Matcher matcher;
+    CHECK(matcher.addSongFromText("Good", "Nobody", "C4/1 D4/1 E4/1") == 0);
+    CHECK(matcher.addSongFromText("Bad", "Nobody", "C4/1 oops E4/1") == -1);
+    CHECK(matcher.getLibrary().count() == 1);
+}
+
+void testTrieExactMatch() {
+    Trie trie;
+    vector<Step> ode = encodeMelody(SONGS[0].midi, 0.5f).steps;
+    trie.insertSong(0, ode);
+
+    vector<Step> query(ode.begin() + 4, ode.begin() + 12);
+    vector<TrieMatch> matches = trie.search(query, 0);
+    bool found = false;
+    for (int i = 0; i < (int)matches.size(); i++) {
+        if (matches[i].offset == 4 && matches[i].distance == 0) found = true;
     }
-    std::printf("     top-3 %d / %d\n", hits, total);
-    CHECK(hits >= total * 8 / 10);
-  });
+    CHECK(found);
+    CHECK(trie.search(vector<Step>(), 4).empty());
+}
 
-  run("engine: leaderboard is ordered and confidence grows", [] {
-    auto engine = makeEngine();
-    const auto& midi = kLibrary[0].midi;
-    float previous = -1.0f;
-    for (std::size_t i = 0; i < 14; ++i) {
-      engine.pushNote(midi[i] + 2.0f, 300.0 * i, 280.0);
-      const auto& top = engine.outcome().top;
-      for (std::size_t k = 1; k < top.size(); ++k) CHECK(top[k - 1].score >= top[k].score);
-      if (i == 13) CHECK(engine.outcome().confidence >= previous);
-      previous = engine.outcome().confidence;
+void testTrieMistakes() {
+    Trie trie;
+    trie.insertSong(0, {UP, UP, DOWN, SAME});
+
+    // UP hummed as SAME is half a mistake, so a budget of 1 is enough.
+    vector<TrieMatch> matches = trie.search({UP, SAME, DOWN, SAME}, 1);
+    CHECK(!matches.empty() && matches[0].distance == 1);
+
+    // UP hummed as DOWN is a full mistake and costs 2.
+    CHECK(trie.search({UP, DOWN, DOWN, SAME}, 1).empty());
+    CHECK(!trie.search({UP, DOWN, DOWN, SAME}, 2).empty());
+}
+
+void testTriePruning() {
+    Trie trie;
+    for (int i = 0; i < (int)SONGS.size(); i++) {
+        trie.insertSong(i, encodeMelody(SONGS[i].midi, 0.5f).steps);
     }
-    CHECK(engine.outcome().top.front().song == 0);
-    CHECK(engine.outcome().confidence > 0.5f);
-    engine.resetQuery();
-    CHECK(engine.outcome().top.empty() && engine.ranking().empty());
-  });
+    vector<Step> steps = encodeMelody(SONGS[5].midi, 0.5f).steps;
+    vector<Step> query(steps.begin(), steps.begin() + 12);
+    vector<TrieMatch> matches = trie.search(query, 4);
 
-  run("engine: synthesized hum, end to end through pitch detection", [] {
-    const float sr = 22050.0f;
-    int hits = 0;
-    const std::size_t picks[] = {0, 1, 4, 9, 16, 30};
-    for (std::size_t s : picks) {
-      auto engine = makeEngine();
-      std::vector<float> audio;
-      double phase = 0.0;
-      const auto& song = kLibrary[s];
-      for (std::size_t i = 0; i < std::min<std::size_t>(12, song.midi.size()); ++i) {
-        synthesizeNote(audio, song.midi[i] - 2.0f, 0.18 + 0.12 * song.beats[i], sr, phase);
-      }
-      synthesizeGap(audio, 0.2, sr);
-      const std::size_t frame = 1024, hop = 256;
-      for (std::size_t start = 0; start + frame <= audio.size(); start += hop) {
-        engine.pushFrame(audio.data() + start, frame, sr, 1000.0 * static_cast<double>(start) / sr);
-      }
-      engine.endInput();
-      const auto& top = engine.outcome().top;
-      if (!top.empty() && top.front().song == s) ++hits;
-      else std::printf("     miss: %s (%zu notes)\n", song.title, engine.notes().size());
+    TrieStats stats = trie.getStats();
+    printf("     trie %d nodes, visited %d, pruned %d, matched %d\n",
+           trie.getNodeCount(), stats.visited, stats.pruned, stats.matched);
+    CHECK(stats.visited < trie.getNodeCount() / 2);
+    CHECK((int)trie.getVisits().size() == stats.visited);
+    CHECK(!matches.empty() && matches[0].distance == 0);
+}
+
+// ------------------------------------------------------ Ammar: red-black tree
+
+void testTreeRandom() {
+    // std::set does the same job, so it tells us the right answers.
+    RBTree tree;
+    set<int> expected;
+    mt19937 random(7);
+    for (int i = 0; i < 6000; i++) {
+        int n = random() % 1000;
+        RankKey key = makeKey(0, n);
+        if (random() % 3 == 0) {
+            CHECK(tree.remove(key) == (expected.erase(n) == 1));
+        } else {
+            CHECK(tree.insert(key) == expected.insert(n).second);
+        }
+        if (i % 50 == 0) CHECK(tree.validate() > 0);
     }
-    std::printf("     top-1 %d / %zu\n", hits, std::size(picks));
-    CHECK(hits >= 5);
-  });
+    CHECK(tree.validate() > 0);
+    CHECK(tree.getSize() == (int)expected.size());
 
-  std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
-  return g_failures == 0 ? 0 : 1;
+    vector<RankKey> all = tree.topK(tree.getSize());
+    int i = 0;
+    for (int n : expected) {
+        CHECK(all[i].song == n);
+        i++;
+    }
+    CHECK(tree.getHeight() <= 2 * log2(tree.getSize() + 1.0));
+}
+
+void testTreeStaysBalanced() {
+    // Sorted input is the worst case: a plain BST would be 4096 levels deep.
+    RBTree tree;
+    for (int i = 0; i < 4096; i++) tree.insert(makeKey(0, i));
+    CHECK(tree.validate() > 0);
+    CHECK(tree.getHeight() <= 26);
+    CHECK(tree.getCounters().rotations > 0);
+
+    for (int i = 0; i < 4096; i += 2) CHECK(tree.remove(makeKey(0, i)));
+    CHECK(tree.validate() > 0);
+    CHECK(tree.getSize() == 2048);
+    CHECK(!tree.contains(makeKey(0, 0)) && tree.contains(makeKey(0, 1)));
+
+    for (int i = 1; i < 4096; i += 2) tree.remove(makeKey(0, i));
+    CHECK(tree.getSize() == 0 && tree.validate() > 0);
+    CHECK(tree.insert(makeKey(1, 1)) && !tree.insert(makeKey(1, 1)));
+    tree.clear();
+    CHECK(tree.getSize() == 0 && tree.topK(5).empty());
+}
+
+void testTreeOrder() {
+    RBTree tree;
+    tree.insert(makeKey(0.5f, 1));
+    tree.insert(makeKey(0.9f, 2));
+    tree.insert(makeKey(0.5f, 0));
+    vector<RankKey> top = tree.topK(2);
+    CHECK(top.size() == 2);
+    CHECK(top[0].song == 2);    // highest score first
+    CHECK(top[1].song == 0);    // equal scores: the smaller id first
+}
+
+void testTreeSnapshot() {
+    RBTree tree;
+    vector<int> keys = {5, 3, 8, 1, 4, 7, 9, 2, 6};
+    for (int i = 0; i < (int)keys.size(); i++) tree.insert(makeKey(0, keys[i]));
+    vector<RBSnapshotNode> nodes = tree.snapshot();
+    CHECK(nodes.size() == 9);
+    CHECK(!nodes[0].red);
+    for (int i = 0; i < (int)nodes.size(); i++) {
+        if (!nodes[i].red) continue;
+        if (nodes[i].left != -1) CHECK(!nodes[nodes[i].left].red);
+        if (nodes[i].right != -1) CHECK(!nodes[nodes[i].right].red);
+    }
+}
+
+// ------------------------------------------------------------ Ammar: matcher
+
+void testOffKeyHums() {
+    mt19937 random(11);
+    normal_distribution<float> wobble(0, 0.18f);
+    int correct = 0;
+    for (int s = 0; s < (int)SONGS.size(); s++) {
+        Matcher matcher;
+        loadAllSongs(matcher);
+        int total = SONGS[s].midi.size();
+        int count = min(11, total);
+        int start = (total - count) / 3;
+        int shift = (int)(random() % 11) - 5;
+        for (int i = 0; i < count; i++) {
+            matcher.pushNote(SONGS[s].midi[start + i] + shift + wobble(random), i * 320, 300);
+        }
+        vector<Candidate> top = matcher.getResult().top;
+        if (!top.empty() && top[0].song == s) correct++;
+        else printf("     missed: %s\n", SONGS[s].title.c_str());
+        CHECK(matcher.getRanking().validate() > 0);
+    }
+    printf("     first place %d / %d\n", correct, (int)SONGS.size());
+    CHECK(correct >= (int)SONGS.size() * 9 / 10);
+}
+
+void testSkippedAndWrongNote() {
+    int correct = 0;
+    for (int s = 0; s < (int)SONGS.size(); s++) {
+        Matcher matcher;
+        loadAllSongs(matcher);
+        vector<float> hum = cut(SONGS[s].midi, 0, min(14, (int)SONGS[s].midi.size()));
+        hum.erase(hum.begin() + 5);
+        hum[8] += 1;
+        for (int i = 0; i < (int)hum.size(); i++) matcher.pushNote(hum[i] - 3, i * 260, 250);
+
+        vector<Candidate> top = matcher.getResult().top;
+        for (int i = 0; i < (int)top.size() && i < 3; i++) {
+            if (top[i].song == s) correct++;
+        }
+    }
+    printf("     in the top three %d / %d\n", correct, (int)SONGS.size());
+    CHECK(correct >= (int)SONGS.size() * 8 / 10);
+}
+
+void testLeaderboard() {
+    Matcher matcher;
+    loadAllSongs(matcher);
+    matcher.search();    // nothing hummed yet, must not crash
+    CHECK(matcher.getResult().top.empty());
+
+    float early = 0;
+    for (int i = 0; i < 14; i++) {
+        matcher.pushNote(SONGS[0].midi[i] + 2, 300 * i, 280);
+        vector<Candidate> top = matcher.getResult().top;
+        for (int k = 1; k < (int)top.size(); k++) CHECK(top[k - 1].score >= top[k].score);
+        if (i == 5) early = matcher.getResult().confidence;
+    }
+    CHECK(matcher.getResult().top[0].song == 0);
+    CHECK(matcher.getResult().confidence > early);
+    CHECK(matcher.getResult().confidence > 0.5f);
+
+    matcher.reset();
+    CHECK(matcher.getResult().top.empty());
+    CHECK(matcher.getRanking().getSize() == 0);
+
+    // The second hum must not remember the first one.
+    for (int i = 0; i < 10; i++) matcher.pushNote(SONGS[1].midi[i], 300 * i, 280);
+    CHECK(matcher.getResult().top[0].song == 1);
+    CHECK(matcher.getRanking().validate() > 0);
+}
+
+void testRealAudio() {
+    float sampleRate = 22050;
+    vector<int> picks = {0, 1, 4, 9, 16, 30};
+    int correct = 0;
+    for (int p = 0; p < (int)picks.size(); p++) {
+        const TestSong& song = SONGS[picks[p]];
+        Matcher matcher;
+        loadAllSongs(matcher);
+
+        vector<float> audio;
+        double phase = 0;
+        int count = min(12, (int)song.midi.size());
+        for (int i = 0; i < count; i++) {
+            addTone(audio, song.midi[i] - 2, 0.18 + 0.12 * song.beats[i], sampleRate, phase);
+        }
+        addSilence(audio, 0.2, sampleRate);
+
+        for (int start = 0; start + 1024 <= (int)audio.size(); start += 256) {
+            matcher.pushFrame(cut(audio, start, 1024), sampleRate, 1000.0 * start / sampleRate);
+        }
+        matcher.endInput();
+
+        vector<Candidate> top = matcher.getResult().top;
+        if (!top.empty() && top[0].song == picks[p]) correct++;
+        else printf("     missed: %s\n", song.title.c_str());
+    }
+    printf("     first place %d / %d\n", correct, (int)picks.size());
+    CHECK(correct >= 5);
+}
+
+// --------------------------------------------------------------------- main
+
+void run(const char* name, void (*test)()) {
+    int before = failures;
+    test();
+    printf("%s  %s\n", failures == before ? "ok  " : "FAIL", name);
+}
+
+int main() {
+    printf("%d songs\n\n", (int)SONGS.size());
+
+    printf("-- Saif --\n");
+    run("pitch: finds the right frequency", testPitch);
+    run("pitch: splits a hum into notes", testNoteTracker);
+    run("encoding: same tune in another key gives the same steps", testEncoding);
+    run("library: reads note text", testLibraryParser);
+    run("trie: exact match", testTrieExactMatch);
+    run("trie: mistakes cost what they should", testTrieMistakes);
+    run("trie: pruning skips most of the tree", testTriePruning);
+
+    printf("\n-- Ammar --\n");
+    run("rbtree: 6000 random operations against std::set", testTreeRandom);
+    run("rbtree: sorted input stays balanced", testTreeStaysBalanced);
+    run("rbtree: best score first", testTreeOrder);
+    run("rbtree: snapshot matches the tree", testTreeSnapshot);
+    run("matcher: off-key hums find their song", testOffKeyHums);
+    run("matcher: a skipped and a wrong note", testSkippedAndWrongNote);
+    run("matcher: leaderboard and confidence", testLeaderboard);
+    run("everything: from sound to song", testRealAudio);
+
+    printf("\n%d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
 }
