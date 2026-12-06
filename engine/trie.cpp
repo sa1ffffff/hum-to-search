@@ -85,12 +85,9 @@ void Trie::insertSong(int song, const vector<Step>& steps) {
 
 // ------------------------------------------------------------ fuzzy search
 //
-// Edit distance normally fills a whole table, one row per letter. Here every
-// trie node holds one row. Its parent holds the row before it, so going one
-// level down in the trie means adding one row to the table.
-//
-// row[j] = cheapest way to turn "the path to this node" into "the first j
-//          steps of the hum". The last cell covers the whole hum.
+// Edit distance with one table row per trie node: going one level down adds
+// one row. row[j] = cost of turning the path to this node into the first j
+// steps of the hum.
 
 // Puts better matches first. The song and offset make the order fixed when two
 // matches are equally good.

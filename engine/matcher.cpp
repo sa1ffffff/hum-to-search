@@ -20,11 +20,6 @@ const float INTERVAL_WEIGHT = 0.55f;
 const float GAP_COST = 0.75f;          // a skipped or added note when comparing sizes
 const float LARGEST_ERROR = 4;         // 4 or more semitones off = fully wrong
 
-// Forces a value to stay between low and high.
-static float limit(float value, float low, float high) {
-    return max(low, min(value, high));
-}
-
 Matcher::Matcher() : trie(TRIE_DEPTH) {
     tolerance = 1;
 }
@@ -101,7 +96,7 @@ void Matcher::reset() {
 }
 
 void Matcher::setTolerance(float value) {
-    tolerance = limit(value, 0.25f, 3.0f);
+    tolerance = clamp(value, 0.25f, 3.0f);
 }
 
 // How many half points of mistakes we allow: about one full mistake for every
@@ -152,10 +147,9 @@ void Matcher::search() {
 
 // The last 18 steps of the hum, which means the last 19 notes.
 EncodedMelody Matcher::buildQuery() const {
-    int total = notes.size();
-    int first = max(0, total - (QUERY_WINDOW + 1));
+    int first = max(0, (int)notes.size() - (QUERY_WINDOW + 1));
     vector<float> midi;
-    for (int i = first; i < total; i++) midi.push_back(notes[i].midi);
+    for (int i = first; i < (int)notes.size(); i++) midi.push_back(notes[i].midi);
     return encodeMelody(midi, HUM_SAME_LIMIT);
 }
 
@@ -176,7 +170,7 @@ vector<Candidate> Matcher::scoreMatches(const vector<TrieMatch>& matches,
         c.offset = match.offset;
         c.length = match.length;
         c.distance = match.distance;
-        c.contourScore = limit(1.0f - match.distance / (2.0f * m), 0, 1);
+        c.contourScore = clamp(1.0f - match.distance / (2.0f * m), 0.0f, 1.0f);
         c.intervalScore = intervalScore(library.getSong(match.song), match.offset, query.semitones);
         c.score = CONTOUR_WEIGHT * c.contourScore + INTERVAL_WEIGHT * c.intervalScore;
 
@@ -220,7 +214,7 @@ float Matcher::intervalScore(const Song& song, int offset, const vector<float>& 
 
     // The song may carry on after the hum stops, so any ending is fine.
     float cost = *min_element(previous.begin(), previous.end());
-    return limit(1.0f - cost / m, 0, 1);
+    return clamp(1.0f - cost / m, 0.0f, 1.0f);
 }
 
 // -------------------------------------------------------------- leaderboard
@@ -233,36 +227,22 @@ void Matcher::updateRanking(const vector<Candidate>& candidates) {
     onBoard.resize(songCount, false);
 
     vector<bool> stillIn(songCount, false);
-    for (int i = 0; i < (int)candidates.size(); i++) stillIn[candidates[i].song] = true;
+    for (const Candidate& c : candidates) stillIn[c.song] = true;
 
     // 1. Songs that no longer match leave the tree.
     for (int song = 0; song < songCount; song++) {
         if (onBoard[song] && !stillIn[song]) {
-            RankKey oldKey;
-            oldKey.score = board[song].score;
-            oldKey.song = song;
-            ranking.remove(oldKey);
+            ranking.remove({board[song].score, song});
             onBoard[song] = false;
         }
     }
 
-    // 2. New songs go in, changed songs move.
-    for (int i = 0; i < (int)candidates.size(); i++) {
-        Candidate c = candidates[i];
+    // 2. New songs go in, changed songs move (found by their old score).
+    for (const Candidate& c : candidates) {
         bool sameScore = onBoard[c.song] && board[c.song].score == c.score;
-
         if (!sameScore) {
-            if (onBoard[c.song]) {
-                // The old score is needed to find the old node.
-                RankKey oldKey;
-                oldKey.score = board[c.song].score;
-                oldKey.song = c.song;
-                ranking.remove(oldKey);
-            }
-            RankKey newKey;
-            newKey.score = c.score;
-            newKey.song = c.song;
-            ranking.insert(newKey);
+            if (onBoard[c.song]) ranking.remove({board[c.song].score, c.song});
+            ranking.insert({c.score, c.song});
         }
         board[c.song] = c;
         onBoard[c.song] = true;
@@ -284,8 +264,8 @@ float Matcher::computeConfidence(const vector<Candidate>& top, int stepCount) co
     float second = 0;
     if (top.size() > 1) second = top[1].score;
 
-    float lead = limit((first - second) / 0.2f, 0, 1);
-    float quality = limit((first - 0.55f) / 0.35f, 0, 1);
-    float length = limit((stepCount - 2.0f) / 9.0f, 0, 1);
+    float lead = clamp((first - second) / 0.2f, 0.0f, 1.0f);
+    float quality = clamp((first - 0.55f) / 0.35f, 0.0f, 1.0f);
+    float length = clamp((stepCount - 2.0f) / 9.0f, 0.0f, 1.0f);
     return length * (0.55f * lead + 0.45f * quality);
 }

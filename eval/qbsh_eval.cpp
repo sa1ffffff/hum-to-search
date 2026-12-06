@@ -48,8 +48,9 @@ struct Score {
     double reciprocalSum = 0;
     double searchMillis = 0;
 
-    void add(int rank) {
+    void add(int rank, double millis) {
         queries++;
+        searchMillis += millis;
         if (rank >= 1 && rank <= TOP_RANKS) {
             hits[rank]++;
             reciprocalSum += 1.0 / rank;
@@ -163,68 +164,81 @@ static void printScore(const char* name, const Score& s) {
            s.queries ? 100.0 * s.notFound / s.queries : 0, s.queries ? s.searchMillis / s.queries : 0);
 }
 
+struct Options {
+    fs::path corpus;
+    bool audio = true;
+    bool pitch = true;
+    float tolerance = 1.0f;
+    string listPath;
+};
+
+static Options readOptions(int argc, char** argv) {
+    Options o;
+    o.corpus = argv[1];
+    string mode = argc > 2 ? argv[2] : "both";
+    o.audio = mode == "audio" || mode == "both";
+    o.pitch = mode == "pitch" || mode == "both";
+    if (argc > 3 && string(argv[3]).rfind("--", 0) != 0) o.tolerance = stof(argv[3]);
+    for (int i = 1; i + 1 < argc; i++) {
+        if (string(argv[i]) == "--list") o.listPath = argv[i + 1];
+    }
+    return o;
+}
+
+// Runs one recording one way. Returns its rank (0 = not in the top 10), or -1
+// if the file could not be read. Adds the time to `millis`.
+static int runOne(Matcher& matcher, bool useAudio, const Query& q, double& millis) {
+    matcher.reset();
+    auto t0 = chrono::steady_clock::now();
+    bool ok = useAudio ? runAudio(matcher, q.wavPath) : runPitch(matcher, q.pvPath);
+    if (!ok) return -1;
+    millis = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+    return rankOf(matcher, q.expectedSong);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         printf("usage: qbsh_eval <MIR-QBSH-corpus folder> [audio|pitch|both] [tolerance] [--list out.csv]\n");
         return 1;
     }
-    fs::path corpus = argv[1];
-    string mode = argc > 2 ? argv[2] : "both";
-    float tolerance = argc > 3 && string(argv[3]).rfind("--", 0) != 0 ? stof(argv[3]) : 1.0f;
-    string listPath;
-    for (int i = 1; i + 1 < argc; i++) {
-        if (string(argv[i]) == "--list") listPath = argv[i + 1];
-    }
+    Options o = readOptions(argc, argv);
 
     Matcher matcher;
-    matcher.setTolerance(tolerance);
+    matcher.setTolerance(o.tolerance);
     map<string, int> idOf;
-    int songs = loadSongs(matcher, corpus / "midiFile", idOf);
-    vector<Query> queries = findQueries(corpus / "waveFile", idOf);
+    int songs = loadSongs(matcher, o.corpus / "midiFile", idOf);
+    vector<Query> queries = findQueries(o.corpus / "waveFile", idOf);
     printf("%d songs, %d recordings, trie %d nodes, tolerance %.2f\n\n",
-           songs, (int)queries.size(), matcher.getTrie().getNodeCount(), tolerance);
+           songs, (int)queries.size(), matcher.getTrie().getNodeCount(), o.tolerance);
 
-    bool doAudio = mode == "audio" || mode == "both";
-    bool doPitch = mode == "pitch" || mode == "both";
     Score audio, pitch;
     map<string, Score> audioByYear;
-
     ofstream list;
-    if (!listPath.empty()) {
-        list.open(listPath);
+    if (!o.listPath.empty()) {
+        list.open(o.listPath);
         list << "file,song,audio_rank,pitch_rank\n";
     }
 
     for (const Query& q : queries) {
         int audioRank = -1, pitchRank = -1;
-
-        if (doAudio) {
-            matcher.reset();
-            auto t0 = chrono::steady_clock::now();
-            if (runAudio(matcher, q.wavPath)) {
-                double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
-                audioRank = rankOf(matcher, q.expectedSong);
-                audio.add(audioRank);
-                audio.searchMillis += ms;
-                audioByYear[q.year].add(audioRank);
-                audioByYear[q.year].searchMillis += ms;
+        double ms = 0;
+        if (o.audio) {
+            audioRank = runOne(matcher, true, q, ms);
+            if (audioRank >= 0) {
+                audio.add(audioRank, ms);
+                audioByYear[q.year].add(audioRank, ms);
             }
         }
-        if (doPitch && !q.pvPath.empty()) {
-            matcher.reset();
-            auto t0 = chrono::steady_clock::now();
-            if (runPitch(matcher, q.pvPath)) {
-                pitch.searchMillis += chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
-                pitchRank = rankOf(matcher, q.expectedSong);
-                pitch.add(pitchRank);
-            }
+        if (o.pitch && !q.pvPath.empty()) {
+            pitchRank = runOne(matcher, false, q, ms);
+            if (pitchRank >= 0) pitch.add(pitchRank, ms);
         }
         if (list.is_open()) list << q.wavPath << "," << q.expectedSong << "," << audioRank << "," << pitchRank << "\n";
     }
 
-    if (doAudio) printScore("audio", audio);
-    if (doPitch) printScore("pitch", pitch);
-    if (doAudio) {
+    if (o.audio) printScore("audio", audio);
+    if (o.pitch) printScore("pitch", pitch);
+    if (o.audio) {
         printf("\naudio by recording year:\n");
         for (const auto& year : audioByYear) printScore(year.first.c_str(), year.second);
     }

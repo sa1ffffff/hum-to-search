@@ -124,6 +124,32 @@ static void benchTrie(int largest) {
     }
 }
 
+typedef vector<pair<int, float>> Changes;    // (candidate, new score)
+
+// Microseconds per update: remove the old key, insert the new one.
+static double timeTree(RBTree& tree, vector<RankKey> current, const Changes& changes, int count) {
+    auto t0 = chrono::steady_clock::now();
+    for (int u = 0; u < count; u++) {
+        int who = changes[u].first;
+        tree.remove(current[who]);
+        current[who].score = changes[u].second;
+        tree.insert(current[who]);
+    }
+    return 1000 * millisSince(t0) / count;
+}
+
+// Same for a sorted array: erase the old key, insert the new one in order.
+static double timeArray(vector<RankKey>& sorted, vector<RankKey> current, const Changes& changes, int count) {
+    auto t0 = chrono::steady_clock::now();
+    for (int u = 0; u < count; u++) {
+        int who = changes[u].first;
+        sorted.erase(lower_bound(sorted.begin(), sorted.end(), current[who], comesBefore));
+        current[who].score = changes[u].second;
+        sorted.insert(upper_bound(sorted.begin(), sorted.end(), current[who], comesBefore), current[who]);
+    }
+    return 1000 * millisSince(t0) / count;
+}
+
 // Each round: one random candidate gets a new score. The tree removes the old
 // key and inserts the new one. The array has to keep itself sorted.
 static void benchRanking() {
@@ -142,30 +168,12 @@ static void benchRanking() {
         vector<RankKey> sortedKeys = keys;
         sort(sortedKeys.begin(), sortedKeys.end(), comesBefore);
 
-        vector<pair<int, float>> changes;
+        Changes changes;
         for (int u = 0; u < UPDATES; u++) changes.push_back({(int)(rng() % c), score(rng)});
 
-        vector<RankKey> current = keys;
-        auto t0 = chrono::steady_clock::now();
-        for (const auto& ch : changes) {
-            tree.remove(current[ch.first]);
-            current[ch.first].score = ch.second;
-            tree.insert(current[ch.first]);
-        }
-        double treeUs = 1000 * millisSince(t0) / UPDATES;
-
-        current = keys;
+        double treeUs = timeTree(tree, keys, changes, UPDATES);
         int arrayUpdates = c >= 100000 ? 2000 : UPDATES;   // the array is too slow for all of them
-        t0 = chrono::steady_clock::now();
-        for (int u = 0; u < arrayUpdates; u++) {
-            const auto& ch = changes[u];
-            auto at = lower_bound(sortedKeys.begin(), sortedKeys.end(), current[ch.first], comesBefore);
-            sortedKeys.erase(at);
-            current[ch.first].score = ch.second;
-            sortedKeys.insert(upper_bound(sortedKeys.begin(), sortedKeys.end(), current[ch.first], comesBefore),
-                              current[ch.first]);
-        }
-        double arrayUs = 1000 * millisSince(t0) / arrayUpdates;
+        double arrayUs = timeArray(sortedKeys, keys, changes, arrayUpdates);
 
         printf("%10d %14.3f %14.3f %9.1fx %8d\n", c, treeUs, arrayUs, arrayUs / max(treeUs, 1e-6), tree.getHeight());
         fflush(stdout);

@@ -53,12 +53,8 @@ float loudnessOf(const vector<float>& samples, int start) {
 
 // ----------------------------------------------------------- PitchDetector
 //
-// The idea is autocorrelation. A hum is a wave that repeats. Slide a copy of
-// the sound over itself, and when the slide is exactly one wave long the two
-// line up. That slide is the "lag", and frequency = sampleRate / lag.
-//
-// Instead of multiplying the two copies we subtract them (the YIN method).
-// When they line up the difference is close to 0, so we look for a dip.
+// YIN: a hum repeats every `lag` samples, so the sound minus itself shifted by
+// `lag` is close to 0 there. Find that dip; frequency = sampleRate / lag.
 
 PitchResult PitchDetector::detect(const vector<float>& samples, float sampleRate) {
     PitchResult result;
@@ -270,9 +266,6 @@ bool NoteTracker::hasNote() const {
 // Median of the last 15 frames. The median ignores the odd wrong frame, an
 // average would be pulled towards it.
 float NoteTracker::currentPitch() const {
-    int total = notePitches.size();
-    int start = max(0, total - 15);
-    vector<float> recent;
-    for (int i = start; i < total; i++) recent.push_back(notePitches[i]);
-    return median(recent);
+    int start = max(0, (int)notePitches.size() - 15);
+    return median(vector<float>(notePitches.begin() + start, notePitches.end()));
 }

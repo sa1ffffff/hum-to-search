@@ -2,6 +2,10 @@
 
 #include "library.h"
 
+#include <algorithm>
+#include <map>
+#include <sstream>
+
 #include "encoding.h"
 
 using namespace std;
@@ -30,72 +34,48 @@ int SongLibrary::addSongFromText(const string& title, const string& composer,
     return addSong(title, composer, midi, trie);
 }
 
-// How many semitones above C each letter is. -1 = not a note letter.
-static int semitoneOfLetter(char letter) {
-    if (letter == 'C') return 0;
-    if (letter == 'D') return 2;
-    if (letter == 'E') return 4;
-    if (letter == 'F') return 5;
-    if (letter == 'G') return 7;
-    if (letter == 'A') return 9;
-    if (letter == 'B') return 11;
-    return -1;
-}
+// Semitones above C for each note letter.
+const map<char, int> LETTER_SEMITONE = {
+    {'C', 0}, {'D', 2}, {'E', 4}, {'F', 5}, {'G', 7}, {'A', 9}, {'B', 11}};
 
 static bool isDigit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// Reads a note piece by piece: letter, optional # or b, octave, '/', beats.
-// Only the pitch is kept. Beats are checked but not used, because people hum
-// at very different speeds.
-int parseNote(const string& token) {
-    int length = token.size();
-    int i = 0;
-    if (length == 0) return -1;
-
-    int semitone = semitoneOfLetter(token[i]);
-    if (semitone == -1) return -1;
-    i++;
-
-    if (i < length && token[i] == '#') { semitone++; i++; }
-    else if (i < length && token[i] == 'b') { semitone--; i++; }
-
-    if (i >= length || !isDigit(token[i])) return -1;
-    int octave = token[i] - '0';
-    i++;
-
-    if (i >= length || token[i] != '/') return -1;
-    i++;
-
-    if (i >= length || !isDigit(token[i])) return -1;
-    bool seenDot = false;
-    while (i < length) {
-        if (token[i] == '.' && !seenDot && i + 1 < length) seenDot = true;
-        else if (!isDigit(token[i])) return -1;
-        i++;
-    }
-
-    // MIDI numbering: C4 is 60, so octave 0 begins at 12.
-    return (octave + 1) * 12 + semitone;
+// Beats like "1", "0.5" or "2.25": digits, at most one dot, not at either end.
+static bool isValidBeats(const string& beats) {
+    if (beats.empty() || !isDigit(beats[0]) || beats.back() == '.') return false;
+    if (count(beats.begin(), beats.end(), '.') > 1) return false;
+    return all_of(beats.begin(), beats.end(), [](char c) { return isDigit(c) || c == '.'; });
 }
 
-// Cuts the text at the spaces and reads the notes one by one.
+// "D#5/0.5" -> 75. Beats are checked but not kept: people hum at any speed.
+int parseNote(const string& token) {
+    size_t slash = token.find('/');
+    if (slash == string::npos || slash < 2) return -1;
+    string pitch = token.substr(0, slash);
+    if (LETTER_SEMITONE.count(pitch[0]) == 0 || !isValidBeats(token.substr(slash + 1))) return -1;
+
+    int semitone = LETTER_SEMITONE.at(pitch[0]);
+    int i = 1;
+    if (pitch[i] == '#') { semitone++; i++; }
+    else if (pitch[i] == 'b') { semitone--; i++; }
+
+    // exactly one octave digit must be left
+    if (i != (int)pitch.size() - 1 || !isDigit(pitch[i])) return -1;
+    int octave = pitch[i] - '0';
+    return (octave + 1) * 12 + semitone;    // MIDI: C4 = 60
+}
+
+// Splits the line at whitespace and reads each note.
 bool parseNotes(const string& text, vector<float>& midi) {
     midi.clear();
+    istringstream words(text);
     string token;
-    for (int i = 0; i <= (int)text.size(); i++) {
-        bool atEnd = (i == (int)text.size());
-        if (!atEnd && text[i] != ' ') {
-            token += text[i];
-            continue;
-        }
-        if (token.empty()) continue;    // two spaces in a row
-
+    while (words >> token) {
         int pitch = parseNote(token);
         if (pitch == -1) return false;
         midi.push_back((float)pitch);
-        token = "";
     }
     return !midi.empty();
 }

@@ -1,4 +1,5 @@
-// Tests for the engine. Run them with:  npm run test:engine
+// test_main.cpp  (SHARED: Saif writes the pitch/encoding/library/trie tests, Ammar the tree/matcher tests)
+// Tests for the engine. Run them with:  build.bat test  (or npm run test:engine)
 //
 // Each test is a plain function. CHECK(...) prints the line that failed and
 // carries on. To add a test: write a function, then call it from main().
