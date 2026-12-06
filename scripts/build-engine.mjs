@@ -24,10 +24,7 @@ function findEmxx() {
   return executables[0]; // fall back to PATH
 }
 
-const sources = [
-  ...readdirSync(join(root, 'engine/src')).filter((f) => f.endsWith('.cpp')).map((f) => join('engine/src', f)),
-  'engine/bindings/wasm.cpp',
-];
+const sources = readdirSync(join(root, 'engine')).filter((f) => f.endsWith('.cpp')).map((f) => join('engine', f));
 const outDir = join(root, 'src/engine/generated');
 mkdirSync(outDir, { recursive: true });
 
@@ -35,7 +32,7 @@ const args = [
   '-std=c++17',
   '-O3',
   '-Wall',
-  '-Iengine/include',
+  '-Iengine',
   ...sources,
   '-lembind',
   '-sMODULARIZE=1',
