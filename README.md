@@ -10,6 +10,16 @@ A Data Structures & Algorithms course project by Saifullah Waseem and Ammar Alam
 
 The design and complexity analysis is in [docs/REPORT.md](docs/REPORT.md).
 
+## Who did what
+
+Each of us owns one data structure end to end.
+
+| | Saifullah Waseem: hum to contour, trie search | Ammar Alam: scoring, red-black tree ranking |
+|---|---|---|
+| Engine (C++) | `pitch` (YIN pitch detection), `notes` (note segmentation), `contour` (U/D/S encoding), `trie` (suffix-inserted trie, edit-distance search with pruning) | `rbtree` (red-black tree), `engine` (rescoring, ranking, confidence), `bindings/wasm.cpp` |
+| Interface | `src/audio/` (capture, frame analyser, synthetic hum voice), `src/session/session.ts`, `RollPanel`, `TriePanel`, `trieLayout`, `SourceBar`, `PianoKeys` | `RankPanels` (leaderboard, red-black tree view, confidence), `TopBar`, `LibraryDrawer`, `src/engine/` (WASM loader, types) |
+| Tests, data, tooling | `trieLayout.test.ts` | `engine/tests/test_main.cpp`, `engine.test.ts`, `scripts/`, `data/songs.json` |
+
 ## Run it
 
 Requires Node 20 or newer.
