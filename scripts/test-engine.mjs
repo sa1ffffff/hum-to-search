@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cxx = process.env.CXX || 'g++';
 const binary = join('build', process.platform === 'win32' ? 'engine_tests.exe' : 'engine_tests');
-const sources = readdirSync(join(root, 'engine/src')).filter((f) => f.endsWith('.cpp')).map((f) => join('engine/src', f));
+// bindings.cpp needs Emscripten, so the native build leaves it out.
+const sources = readdirSync(join(root, 'engine'))
+  .filter((f) => f.endsWith('.cpp') && f !== 'bindings.cpp')
+  .map((f) => join('engine', f));
 
 mkdirSync(join(root, 'build'), { recursive: true });
-execFileSync(cxx, ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Wpedantic', '-Iengine/include', '-Iengine/tests',
+execFileSync(cxx, ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Wpedantic', '-Iengine', '-Iengine/tests',
   ...sources, 'engine/tests/test_main.cpp', '-o', binary], { cwd: root, stdio: 'inherit' });
 execFileSync(resolve(root, binary), { cwd: root, stdio: 'inherit' });

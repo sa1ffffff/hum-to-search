@@ -31,11 +31,11 @@ YIN, an autocorrelation method. For each frame it computes the difference functi
 
 Audio above 32 kHz is decimated by two first, so W = 1024 at about 24 kHz (a 43 ms window) and τ ≤ 340 for a 70 Hz floor. The browser runs about 90 frames a second.
 
-## 4. Note segmentation (`notes.cpp`)
+## 4. Note segmentation (`NoteTracker` in `pitch.cpp`)
 
 Frames join the current note while they stay within 0.8 semitones of its running median. A new note starts when a different pitch persists for three frames, when the voice stops for three frames, or when loudness dips under 40% of the note's peak and recovers (how a hummer re-articulates a repeated note). Segments shorter than 70 ms are dropped as glitches. Each frame costs O(k log k) for a median over at most 15 recent pitches, which is constant in practice.
 
-## 5. Melody trie (`trie.hpp`, `trie.cpp`)
+## 5. Melody trie (`trie.h`, `trie.cpp`)
 
 A query can start anywhere in a song, so every **suffix** of every song's step string is inserted, truncated to depth *D*. Each node keeps the list of (song, offset) postings whose suffix passes through it, and has at most three children (U, D, S).
 
@@ -71,7 +71,7 @@ score = 0.45 · (1 − distance / 2m) + 0.55 · (1 − intervalCost / m)
 
 and the best (song, offset) pair per song is kept.
 
-## 7. Red-black tree leaderboard (`rbtree.hpp`)
+## 7. Red-black tree leaderboard (`rbtree.h`, `rbtree.cpp`)
 
 Candidates are keys (score, song id), ordered best-first. The tree follows CLRS chapter 13 with a shared black sentinel for every nil leaf. Its five invariants keep the height at most 2·log₂(c + 1).
 

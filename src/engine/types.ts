@@ -1,4 +1,4 @@
-// Shapes returned by the WebAssembly engine (see engine/bindings/wasm.cpp).
+// Shapes returned by the WebAssembly engine (see engine/bindings.cpp).
 
 export type StepChar = 'U' | 'D' | 'S';
 
@@ -84,6 +84,8 @@ export interface EngineStats {
 /** The Embind class. Call delete() when done; it owns WASM memory. */
 export interface NativeEngine {
   addSong(title: string, composer: string, midi: number[]): number;
+  /** Same, from library text like "E4/1 D#5/0.5". Returns −1 if the text is invalid. */
+  addSongFromText(title: string, composer: string, notesText: string): number;
   pushFrame(samples: Float32Array, sampleRate: number, timeMs: number): FrameReport;
   pushNote(midi: number, startMs: number, durationMs: number): boolean;
   endInput(): boolean;
